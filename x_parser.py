@@ -23,6 +23,9 @@ class DirectXParser:
         self._parse_header(content)
         self._parse_meshes(content)
         self._parse_materials(content)
+        self._parse_mesh_normals(content)
+        self._parse_vertex_colors(content)
+        self._parse_texture_coords(content)
         
         return {
             'meshes': self.meshes,
@@ -99,6 +102,8 @@ class DirectXParser:
                     'faces': [],
                     'normals': [],
                     'uvs': [],
+                    'uv_layers': [],
+                    'vertex_colors': [],
                     'materials': []
                 }
             
@@ -134,6 +139,8 @@ class DirectXParser:
                 'faces': faces,
                 'normals': [],
                 'uvs': [],
+                'uv_layers': [],
+                'vertex_colors': [],
                 'materials': []
             }
             
@@ -215,3 +222,171 @@ class DirectXParser:
             print(f"Error parsing material {name}: {e}")
         
         return material
+    
+    def _parse_mesh_normals(self, content):
+        """Parse MeshNormals blocks and associate them with meshes"""
+        normal_pattern = r'MeshNormals\s*\{\s*(.*?)\s*\}'
+        matches = re.finditer(normal_pattern, content, re.DOTALL)
+        
+        mesh_idx = 0
+        for match in matches:
+            if mesh_idx < len(self.meshes):
+                normal_data = match.group(1)
+                normals = self._parse_normal_data(normal_data)
+                if normals:
+                    self.meshes[mesh_idx]['normals'] = normals
+                mesh_idx += 1
+    
+    def _parse_normal_data(self, data):
+        """Parse normal vector data"""
+        lines = [line.strip() for line in data.split('\n') if line.strip()]
+        
+        if not lines:
+            return []
+            
+        try:
+            normal_count = int(lines[0].rstrip(';'))
+            normals = []
+            
+            print(f"Parsing {normal_count} normals")
+            
+            line_idx = 1
+            for i in range(normal_count):
+                if line_idx >= len(lines):
+                    break
+                    
+                normal_line = lines[line_idx].rstrip(';,')
+                coords = [float(x.strip()) for x in normal_line.split(';') if x.strip()]
+                
+                if len(coords) >= 3:
+                    # Swap Y and Z for Blender coordinate system
+                    normals.append(Vector((coords[0], coords[2], coords[1])))
+                
+                line_idx += 1
+            
+            print(f"Parsed {len(normals)} normals")
+            return normals
+            
+        except (ValueError, IndexError) as e:
+            print(f"Error parsing normals: {e}")
+            return []
+    
+    def _parse_vertex_colors(self, content):
+        """Parse MeshVertexColors blocks and associate them with meshes"""
+        color_pattern = r'MeshVertexColors\s*\{\s*(.*?)\s*\}'
+        matches = re.finditer(color_pattern, content, re.DOTALL)
+        
+        mesh_idx = 0
+        for match in matches:
+            if mesh_idx < len(self.meshes):
+                color_data = match.group(1)
+                colors = self._parse_vertex_color_data(color_data)
+                if colors:
+                    self.meshes[mesh_idx]['vertex_colors'] = colors
+                mesh_idx += 1
+    
+    def _parse_vertex_color_data(self, data):
+        """Parse vertex color data"""
+        lines = [line.strip() for line in data.split('\n') if line.strip()]
+        
+        if not lines:
+            return []
+            
+        try:
+            color_count = int(lines[0].rstrip(';'))
+            colors = []
+            
+            print(f"Parsing {color_count} vertex colors")
+            
+            line_idx = 1
+            for i in range(color_count):
+                if line_idx >= len(lines):
+                    break
+                    
+                color_line = lines[line_idx].rstrip(';,')
+                # DirectX vertex colors format: index;r;g;b;a
+                parts = color_line.split(';')
+                if len(parts) >= 5:
+                    try:
+                        vertex_idx = int(parts[0])
+                        r, g, b, a = float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
+                        colors.append({'index': vertex_idx, 'color': (r, g, b, a)})
+                    except ValueError:
+                        print(f"Invalid vertex color format: {color_line}")
+                
+                line_idx += 1
+            
+            print(f"Parsed {len(colors)} vertex colors")
+            return colors
+            
+        except (ValueError, IndexError) as e:
+            print(f"Error parsing vertex colors: {e}")
+            return []
+    
+    def _parse_texture_coords(self, content):
+        """Parse MeshTextureCoords blocks for multiple UV layers"""
+        texture_pattern = r'MeshTextureCoords\s*\{\s*(.*?)\s*\}'
+        matches = re.finditer(texture_pattern, content, re.DOTALL)
+        
+        mesh_idx = 0
+        layer_idx = 0
+        
+        for match in matches:
+            if mesh_idx < len(self.meshes):
+                coord_data = match.group(1)
+                uv_coords = self._parse_texture_coord_data(coord_data)
+                if uv_coords:
+                    if 'uv_layers' not in self.meshes[mesh_idx]:
+                        self.meshes[mesh_idx]['uv_layers'] = []
+                    
+                    self.meshes[mesh_idx]['uv_layers'].append({
+                        'name': f"UV_Layer_{layer_idx}",
+                        'coords': uv_coords
+                    })
+                    
+                    # Keep backward compatibility with the first UV layer
+                    if layer_idx == 0:
+                        self.meshes[mesh_idx]['uvs'] = uv_coords
+                    
+                    layer_idx += 1
+            
+            # Move to next mesh after processing all its UV layers
+            # This is a simplified approach - in reality, we'd need better logic
+            # to determine when we move to the next mesh
+            if layer_idx > 0 and layer_idx % 2 == 0:  # Assume max 2 UV layers per mesh
+                mesh_idx += 1
+                layer_idx = 0
+    
+    def _parse_texture_coord_data(self, data):
+        """Parse texture coordinate data"""
+        lines = [line.strip() for line in data.split('\n') if line.strip()]
+        
+        if not lines:
+            return []
+            
+        try:
+            coord_count = int(lines[0].rstrip(';'))
+            coords = []
+            
+            print(f"Parsing {coord_count} texture coordinates")
+            
+            line_idx = 1
+            for i in range(coord_count):
+                if line_idx >= len(lines):
+                    break
+                    
+                coord_line = lines[line_idx].rstrip(';,')
+                uv_values = [float(x.strip()) for x in coord_line.split(';') if x.strip()]
+                
+                if len(uv_values) >= 2:
+                    # DirectX UV coordinates (flip V coordinate for Blender)
+                    coords.append((uv_values[0], 1.0 - uv_values[1]))
+                
+                line_idx += 1
+            
+            print(f"Parsed {len(coords)} texture coordinates")
+            return coords
+            
+        except (ValueError, IndexError) as e:
+            print(f"Error parsing texture coordinates: {e}")
+            return []

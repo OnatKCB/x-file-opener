@@ -70,23 +70,92 @@ def write_mesh(file, obj, export_materials=True):
         file.write(face_str + "\n")
     
     if mesh.uv_layers and len(mesh.uv_layers) > 0:
-        write_texture_coords(file, mesh, faces)
+        # Write all UV layers
+        for uv_layer in mesh.uv_layers:
+            write_texture_coords_layer(file, mesh, faces, uv_layer)
+    
+    # Write normals if available
+    write_mesh_normals(file, obj)
+    
+    # Write vertex colors if available
+    if mesh.vertex_colors:
+        write_vertex_colors(file, mesh)
     
     if export_materials and mesh.materials:
         write_mesh_material_list(file, mesh, faces)
     
     file.write("}\n\n")
 
-def write_texture_coords(file, mesh, faces):
-    uv_layer = mesh.uv_layers.active.data
+def write_mesh_normals(file, obj):
+    """Write mesh normals to DirectX file"""
+    mesh = obj.data
     
+    # Calculate normals if not present
+    mesh.calc_normals_split()
+    
+    file.write("  MeshNormals {\n")
+    file.write(f"    {len(mesh.vertices)};\n")
+    
+    # Write vertex normals
+    for i, vertex in enumerate(mesh.vertices):
+        # Get the normal from the vertex
+        normal = vertex.normal
+        # Transform to world space and swap Y/Z for DirectX
+        world_normal = obj.matrix_world.to_3x3() @ normal
+        world_normal.normalize()
+        
+        separator = "," if i < len(mesh.vertices) - 1 else ";"
+        file.write(f"    {world_normal.x:.6f};{world_normal.z:.6f};{world_normal.y:.6f}{separator}\n")
+    
+    # Write face normal indices (same as vertex indices for vertex normals)
+    file.write(f"    {len(mesh.polygons)};\n")
+    for i, face in enumerate(mesh.polygons):
+        separator = "," if i < len(mesh.polygons) - 1 else ";"
+        face_str = f"    {len(face.vertices)};"
+        for j, vertex_idx in enumerate(face.vertices):
+            face_str += f"{vertex_idx}"
+            if j < len(face.vertices) - 1:
+                face_str += ","
+        face_str += separator
+        file.write(face_str + "\n")
+    
+    file.write("  }\n")
+
+def write_vertex_colors(file, mesh):
+    """Write vertex colors to DirectX file"""
+    color_layer = mesh.vertex_colors[0]
+    
+    file.write("  MeshVertexColors {\n")
+    file.write(f"    {len(mesh.vertices)};\n")
+    
+    # Create a mapping from vertex index to color
+    vertex_colors = {}
+    for loop in mesh.loops:
+        vertex_idx = loop.vertex_index
+        color = color_layer.data[loop.index].color
+        vertex_colors[vertex_idx] = color
+    
+    # Write vertex colors
+    for i, vertex in enumerate(mesh.vertices):
+        if i in vertex_colors:
+            color = vertex_colors[i]
+        else:
+            color = (1.0, 1.0, 1.0, 1.0)  # Default white
+        
+        separator = "," if i < len(mesh.vertices) - 1 else ";"
+        file.write(f"    {i};{color[0]:.6f};{color[1]:.6f};{color[2]:.6f};{color[3]:.6f}{separator}\n")
+    
+    file.write("  }\n")
+
+def write_texture_coords_layer(file, mesh, faces, uv_layer):
+    """Write texture coordinates for a specific UV layer"""
     file.write("  MeshTextureCoords {\n")
     file.write(f"    {len(mesh.vertices)};\n")
     
     uv_coords = {}
     for loop in mesh.loops:
         vertex_idx = loop.vertex_index
-        uv = uv_layer[loop.index].uv
+        uv = uv_layer.data[loop.index].uv
         uv_coords[vertex_idx] = (uv.x, 1.0 - uv.y)
     
     for i in range(len(mesh.vertices)):
@@ -99,6 +168,11 @@ def write_texture_coords(file, mesh, faces):
         file.write(f"    {uv[0]:.6f};{uv[1]:.6f}{separator}\n")
     
     file.write("  }\n")
+
+def write_texture_coords(file, mesh, faces):
+    """Legacy function - write active UV layer only"""
+    if mesh.uv_layers.active:
+        write_texture_coords_layer(file, mesh, faces, mesh.uv_layers.active)
 
 def write_mesh_material_list(file, mesh, faces):
     if not mesh.materials:

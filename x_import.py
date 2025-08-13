@@ -104,6 +104,18 @@ def create_mesh_object(mesh_data, import_materials, materials_data):
         
         print(f"Successfully created mesh object: {obj.name}")
         
+        # Apply normals if available
+        if mesh_data['normals']:
+            apply_custom_normals(obj, mesh_data['normals'])
+        
+        # Apply vertex colors if available
+        if mesh_data['vertex_colors']:
+            apply_vertex_colors(obj, mesh_data['vertex_colors'])
+        
+        # Apply UV layers if available
+        if mesh_data.get('uv_layers'):
+            apply_uv_layers(obj, mesh_data['uv_layers'])
+        
         if import_materials and materials_data:
             create_materials(obj, materials_data)
         
@@ -140,3 +152,93 @@ def create_materials(obj, materials_data):
                 bsdf.inputs['Emission Strength'].default_value = 1.0
         
         obj.data.materials.append(mat)
+
+def apply_custom_normals(obj, normals):
+    """Apply custom normals to mesh"""
+    try:
+        mesh = obj.data
+        if len(normals) == len(mesh.vertices):
+            # Create custom normals
+            mesh.create_normals_split()
+            mesh.validate(clean_customdata=False)
+            mesh.update()
+            
+            # Apply the normals
+            normal_data = []
+            for loop in mesh.loops:
+                if loop.vertex_index < len(normals):
+                    normal_data.append(normals[loop.vertex_index])
+                else:
+                    normal_data.append(Vector((0, 0, 1)))
+            
+            mesh.normals_split_custom_set(normal_data)
+            mesh.use_auto_smooth = True
+            print(f"Applied {len(normals)} custom normals")
+        else:
+            print(f"Normal count mismatch: {len(normals)} normals for {len(mesh.vertices)} vertices")
+    except Exception as e:
+        print(f"Error applying custom normals: {e}")
+
+def apply_vertex_colors(obj, vertex_colors):
+    """Apply vertex colors to mesh"""
+    try:
+        mesh = obj.data
+        
+        # Create vertex color attribute
+        if not mesh.vertex_colors:
+            color_layer = mesh.vertex_colors.new(name="DirectX_Colors")
+        else:
+            color_layer = mesh.vertex_colors[0]
+        
+        # Initialize all colors to white
+        for loop_idx in range(len(mesh.loops)):
+            color_layer.data[loop_idx].color = (1.0, 1.0, 1.0, 1.0)
+        
+        # Apply vertex colors from DirectX data
+        for color_data in vertex_colors:
+            vertex_idx = color_data['index']
+            color = color_data['color']
+            
+            # Find all loops that use this vertex
+            for loop in mesh.loops:
+                if loop.vertex_index == vertex_idx:
+                    color_layer.data[loop.index].color = color
+        
+        print(f"Applied {len(vertex_colors)} vertex colors")
+    except Exception as e:
+        print(f"Error applying vertex colors: {e}")
+
+def apply_uv_layers(obj, uv_layers):
+    """Apply multiple UV layers to mesh"""
+    try:
+        mesh = obj.data
+        
+        for layer_idx, layer_data in enumerate(uv_layers):
+            layer_name = layer_data['name']
+            coords = layer_data['coords']
+            
+            # Create UV layer
+            if layer_idx == 0:
+                # Use the default UV layer for the first one
+                if mesh.uv_layers:
+                    uv_layer = mesh.uv_layers[0]
+                else:
+                    uv_layer = mesh.uv_layers.new(name=layer_name)
+            else:
+                uv_layer = mesh.uv_layers.new(name=layer_name)
+            
+            # Apply UV coordinates
+            if len(coords) == len(mesh.vertices):
+                for loop in mesh.loops:
+                    vertex_idx = loop.vertex_index
+                    if vertex_idx < len(coords):
+                        uv_layer.data[loop.index].uv = coords[vertex_idx]
+                    else:
+                        uv_layer.data[loop.index].uv = (0.0, 0.0)
+                
+                print(f"Applied UV layer '{layer_name}' with {len(coords)} coordinates")
+            else:
+                print(f"UV coordinate count mismatch for layer '{layer_name}': {len(coords)} coords for {len(mesh.vertices)} vertices")
+        
+    except Exception as e:
+        print(f"Error applying UV layers: {e}")
