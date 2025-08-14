@@ -2,7 +2,7 @@ import bpy
 from mathutils import Vector
 from .x_parser import DirectXParser
 
-def load(context, filepath, import_materials=True, import_textures=True):
+def load(context, filepath, import_materials=True, import_textures=True, import_animations=True):
     parser = DirectXParser()
     
     try:
@@ -10,6 +10,7 @@ def load(context, filepath, import_materials=True, import_textures=True):
         data = parser.parse_file(filepath)
         
         print(f"Parsed data: {len(data['meshes'])} meshes, {len(data['materials'])} materials")
+        print(f"Frames: {len(data.get('frames', []))}, Animation sets: {len(data.get('animation_sets', []))}")
         
         if not data['meshes']:
             print("No meshes found in file")
@@ -22,10 +23,18 @@ def load(context, filepath, import_materials=True, import_textures=True):
         bpy.ops.object.select_all(action='DESELECT')
         
         created_objects = []
+        armature_obj = None
+        
+        # Create armature if frames exist
+        if import_animations and data.get('frames'):
+            armature_obj = create_armature(data['frames'], collection)
+            if armature_obj:
+                created_objects.append(armature_obj)
+                print(f"Created armature: {armature_obj.name}")
         
         for i, mesh_data in enumerate(data['meshes']):
             print(f"Processing mesh {i}: {mesh_data['name']} with {len(mesh_data['vertices'])} vertices and {len(mesh_data['faces'])} faces")
-            obj = create_mesh_object(mesh_data, import_materials, data['materials'])
+            obj = create_mesh_object(mesh_data, import_materials, data['materials'], armature_obj)
             if obj:
                 collection.objects.link(obj)
                 created_objects.append(obj)
@@ -43,6 +52,11 @@ def load(context, filepath, import_materials=True, import_textures=True):
             context.view_layer.update()
             
             print(f"Successfully imported {len(created_objects)} objects")
+            
+            # Create animations if available
+            if import_animations and armature_obj and data.get('animation_sets'):
+                create_animations(armature_obj, data['animation_sets'])
+                print(f"Created {len(data['animation_sets'])} animation sets")
         else:
             print("No objects were created")
         
@@ -54,7 +68,7 @@ def load(context, filepath, import_materials=True, import_textures=True):
         traceback.print_exc()
         return {'CANCELLED'}
 
-def create_mesh_object(mesh_data, import_materials, materials_data):
+def create_mesh_object(mesh_data, import_materials, materials_data, armature_obj=None):
     if not mesh_data['vertices']:
         print("No vertices found in mesh data")
         return None
@@ -118,6 +132,10 @@ def create_mesh_object(mesh_data, import_materials, materials_data):
         
         if import_materials and materials_data:
             create_materials(obj, materials_data)
+        
+        # Apply skin weights if available and we have an armature
+        if armature_obj and mesh_data['skin_weights']:
+            apply_skin_weights(obj, mesh_data['skin_weights'], armature_obj)
         
         return obj
         
@@ -242,3 +260,173 @@ def apply_uv_layers(obj, uv_layers):
         
     except Exception as e:
         print(f"Error applying UV layers: {e}")
+
+def create_armature(frames_data, collection):
+    """Create Blender armature from Frame data"""
+    try:
+        # Create armature
+        armature = bpy.data.armatures.new('DirectX_Armature')
+        armature_obj = bpy.data.objects.new('DirectX_Armature', armature)
+        collection.objects.link(armature_obj)
+        
+        # Enter edit mode to create bones
+        bpy.context.view_layer.objects.active = armature_obj
+        bpy.ops.object.mode_set(mode='EDIT')
+        
+        # Create bones from frames
+        bone_map = {}
+        for frame in frames_data:
+            bone = armature.edit_bones.new(frame['name'])
+            
+            # Set bone transform from matrix
+            transform_matrix = frame['transform_matrix']
+            
+            # Extract position from matrix
+            position = transform_matrix.to_translation()
+            bone.head = (position.x, position.z, position.y)  # Swap Y/Z for Blender
+            bone.tail = (position.x, position.z + 0.1, position.y)  # Default tail position
+            
+            bone_map[frame['name']] = bone
+            print(f"Created bone: {frame['name']}")
+        
+        # Set up bone hierarchy (simplified - would need proper parent detection)
+        # For now, we'll assume a simple hierarchy
+        
+        bpy.ops.object.mode_set(mode='OBJECT')
+        return armature_obj
+        
+    except Exception as e:
+        print(f"Error creating armature: {e}")
+        return None
+
+def apply_skin_weights(mesh_obj, skin_weights_data, armature_obj):
+    """Apply skin weights to mesh as vertex groups"""
+    try:
+        mesh = mesh_obj.data
+        
+        for skin_weight in skin_weights_data:
+            bone_name = skin_weight['bone_name']
+            vertex_indices = skin_weight['vertex_indices']
+            vertex_weights = skin_weight['vertex_weights']
+            
+            # Create vertex group for this bone
+            if bone_name not in mesh_obj.vertex_groups:
+                vertex_group = mesh_obj.vertex_groups.new(name=bone_name)
+            else:
+                vertex_group = mesh_obj.vertex_groups[bone_name]
+            
+            # Apply weights to vertices
+            for i, vertex_idx in enumerate(vertex_indices):
+                if i < len(vertex_weights) and vertex_idx < len(mesh.vertices):
+                    weight = vertex_weights[i]
+                    vertex_group.add([vertex_idx], weight, 'REPLACE')
+            
+            print(f"Applied skin weights for bone '{bone_name}': {len(vertex_indices)} vertices")
+        
+        # Add armature modifier to mesh
+        armature_modifier = mesh_obj.modifiers.new(name="Armature", type='ARMATURE')
+        armature_modifier.object = armature_obj
+        armature_modifier.use_vertex_groups = True
+        
+        print(f"Added armature modifier to {mesh_obj.name}")
+        
+    except Exception as e:
+        print(f"Error applying skin weights: {e}")
+
+def create_animations(armature_obj, animation_sets_data):
+    """Create Blender animations from AnimationSet data"""
+    try:
+        for anim_set in animation_sets_data:
+            # Create action for this animation set
+            action = bpy.data.actions.new(name=anim_set['name'])
+            
+            for animation in anim_set['animations']:
+                target_frame = animation['target_frame']
+                
+                if not target_frame:
+                    continue
+                
+                # Find corresponding bone
+                if target_frame not in armature_obj.data.bones:
+                    print(f"Warning: Bone '{target_frame}' not found in armature")
+                    continue
+                
+                bone_name = target_frame
+                
+                # Process each animation key type
+                for anim_key in animation['keys']:
+                    key_type = anim_key['type']
+                    keys = anim_key['keys']
+                    
+                    if key_type == 0:  # Rotation
+                        create_rotation_keyframes(action, bone_name, keys)
+                    elif key_type == 1:  # Scale
+                        create_scale_keyframes(action, bone_name, keys)
+                    elif key_type == 2:  # Position
+                        create_location_keyframes(action, bone_name, keys)
+            
+            # Don't assign the action automatically - let user choose
+            print(f"Created animation action: {action.name}")
+            
+    except Exception as e:
+        print(f"Error creating animations: {e}")
+
+def create_rotation_keyframes(action, bone_name, keys):
+    """Create rotation keyframes for a bone"""
+    try:
+        data_path = f'pose.bones["{bone_name}"].rotation_quaternion'
+        
+        for key in keys:
+            frame = key['time']
+            if 'rotation' in key:
+                quat = key['rotation']  # x, y, z, w format
+                
+                # Create keyframes for each quaternion component
+                for i, component in enumerate(['x', 'y', 'z', 'w']):
+                    fc = action.fcurves.new(data_path, index=i)
+                    fc.keyframe_points.insert(frame, quat[i])
+        
+        print(f"Created rotation keyframes for bone: {bone_name}")
+        
+    except Exception as e:
+        print(f"Error creating rotation keyframes for {bone_name}: {e}")
+
+def create_scale_keyframes(action, bone_name, keys):
+    """Create scale keyframes for a bone"""
+    try:
+        data_path = f'pose.bones["{bone_name}"].scale'
+        
+        for key in keys:
+            frame = key['time']
+            if 'scale' in key:
+                scale = key['scale']  # x, y, z format
+                
+                # Create keyframes for each scale component
+                for i, component in enumerate(['x', 'y', 'z']):
+                    fc = action.fcurves.new(data_path, index=i)
+                    fc.keyframe_points.insert(frame, scale[i])
+        
+        print(f"Created scale keyframes for bone: {bone_name}")
+        
+    except Exception as e:
+        print(f"Error creating scale keyframes for {bone_name}: {e}")
+
+def create_location_keyframes(action, bone_name, keys):
+    """Create location keyframes for a bone"""
+    try:
+        data_path = f'pose.bones["{bone_name}"].location'
+        
+        for key in keys:
+            frame = key['time']
+            if 'position' in key:
+                location = key['position']  # x, y, z format (already swapped for Blender)
+                
+                # Create keyframes for each location component
+                for i, component in enumerate(['x', 'y', 'z']):
+                    fc = action.fcurves.new(data_path, index=i)
+                    fc.keyframe_points.insert(frame, location[i])
+        
+        print(f"Created location keyframes for bone: {bone_name}")
+        
+    except Exception as e:
+        print(f"Error creating location keyframes for {bone_name}: {e}")
